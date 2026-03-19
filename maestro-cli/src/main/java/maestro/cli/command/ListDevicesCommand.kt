@@ -71,8 +71,8 @@ class ListDevicesCommand : Callable<Int> {
     private fun List<Device>.groupedByModel(): List<DeviceGroup> {
         val groups = LinkedHashMap<String, MutableList<String>>()
         for (device in this) {
-            if (device.deviceSpec.model.isEmpty()) continue
-            val osList = groups.getOrPut(device.deviceSpec.model) { mutableListOf() }
+            val modelName = device.deviceSpec.model.ifBlank { device.description }
+            val osList = groups.getOrPut(modelName) { mutableListOf() }
             if (device.deviceSpec.os.isNotEmpty() && device.deviceSpec.os !in osList) {
                 osList.add(device.deviceSpec.os)
             }
