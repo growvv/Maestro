@@ -34,7 +34,9 @@ import maestro.cli.util.PrintUtils
 import maestro.device.Platform
 import maestro.utils.CliInsights
 import maestro.cli.util.ScreenReporter
+import maestro.device.harmony.Hdc
 import maestro.drivers.AndroidDriver
+import maestro.drivers.HarmonyDriver
 import maestro.drivers.IOSDriver
 import maestro.orchestra.WorkspaceConfig.PlatformConfiguration
 import maestro.orchestra.workspace.WorkspaceExecutionPlanner
@@ -283,6 +285,13 @@ object MaestroSessionManager {
         reinstallDriver: Boolean,
         deviceId: String? = null,
     ): Maestro {
+        if (deviceId != null && Hdc.hasTarget(deviceId)) {
+            return Maestro.android(
+                driver = HarmonyDriver(deviceId),
+                openDriver = openDriver,
+            )
+        }
+
         val dadb = if (port != null) {
             Dadb.create(host ?: defaultHost, port)
         } else if (deviceId != null) {
@@ -332,6 +341,13 @@ object MaestroSessionManager {
         driverHostPort: Int?,
         reinstallDriver: Boolean,
     ): Maestro {
+        if (Hdc.hasTarget(instanceId)) {
+            return Maestro.android(
+                driver = HarmonyDriver(instanceId),
+                openDriver = openDriver,
+            )
+        }
+
         val driver = AndroidDriver(
             dadb = Dadb
                 .list()

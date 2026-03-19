@@ -2,6 +2,7 @@ package maestro.device
 
 import dadb.Dadb
 import dadb.adbserver.AdbServer
+import maestro.device.harmony.Hdc
 import maestro.device.util.AndroidEnvUtils
 import maestro.device.util.AvdDevice
 import maestro.device.util.PrintUtils
@@ -262,7 +263,32 @@ object DeviceService {
             emptyList()
         }
 
-        return connected + avds
+        return connected + listHarmonyDevices() + avds
+    }
+
+    private fun listHarmonyDevices(): List<Device.Connected> {
+        return runCatching {
+            Hdc.listTargets().map { target ->
+                val model = runCatching { Hdc.model(target.serial) }.getOrDefault("").trim()
+                val description = listOf("HarmonyOS", model.ifBlank { null }, target.serial)
+                    .filterNotNull()
+                    .joinToString(" - ")
+                val deviceSpec = DeviceCatalog.resolve(
+                    DeviceRequest.Android(
+                        model = model.ifBlank { target.serial },
+                        os = "HarmonyOS"
+                    )
+                )
+
+                Device.Connected(
+                    instanceId = target.serial,
+                    description = description,
+                    platform = Platform.ANDROID,
+                    deviceType = Device.DeviceType.REAL,
+                    deviceSpec = deviceSpec,
+                )
+            }
+        }.getOrDefault(emptyList())
     }
 
     /**
