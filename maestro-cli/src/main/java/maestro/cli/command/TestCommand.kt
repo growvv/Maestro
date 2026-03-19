@@ -82,6 +82,11 @@ import maestro.device.Platform
     description = ["Test a Flow or set of Flows on a local iOS Simulator or Android Emulator"],
 )
 class TestCommand : Callable<Int> {
+    internal enum class ShardMode {
+        SINGLE,
+        SPLIT,
+        ALL,
+    }
 
     @CommandLine.Mixin
     var disableANSIMixin: DisableAnsiMixin? = null
@@ -353,8 +358,10 @@ class TestCommand : Callable<Int> {
     }
 
     private fun handleSessions(debugOutputPath: Path, plan: ExecutionPlan, testOutputDir: Path?): Int = runBlocking(Dispatchers.IO) {
-        val requestedShards = shardSplit ?: shardAll ?: 1
-        if (requestedShards > 1 && plan.sequence.flows.isNotEmpty()) {
+        val explicitlyRequestedDeviceIds = getPassedOptionsDeviceIds(plan)
+        val shardMode = resolveShardMode(explicitlyRequestedDeviceIds)
+        val requestedShards = resolveRequestedShards(explicitlyRequestedDeviceIds)
+        if (shardMode == ShardMode.SPLIT && requestedShards > 1 && plan.sequence.flows.isNotEmpty()) {
             error("Cannot run sharded tests with sequential execution")
         }
 
@@ -371,7 +378,7 @@ class TestCommand : Callable<Int> {
             port = parent?.port,
         )
         val availableDevicesIds = connectedDevices.map { it.instanceId }.toSet()
-        val deviceIds = getPassedOptionsDeviceIds(plan)
+        val deviceIds = explicitlyRequestedDeviceIds
             .filter { device ->
                 if (device !in availableDevicesIds) {
                     throw CliError("Device $device was requested, but it is not connected.")
@@ -394,27 +401,25 @@ class TestCommand : Callable<Int> {
         }
 
         val effectiveShards = when {
-
-            onlySequenceFlows -> 1
-
-            shardAll == null -> requestedShards.coerceAtMost(plan.flowsToRun.size)
-
-            shardSplit == null -> requestedShards.coerceAtMost(deviceIds.size)
-
+            onlySequenceFlows && shardMode != ShardMode.ALL -> 1
+            shardMode == ShardMode.ALL -> requestedShards.coerceAtMost(deviceIds.size)
+            shardMode == ShardMode.SPLIT -> requestedShards
+                .coerceAtMost(plan.flowsToRun.size)
+                .coerceAtMost(deviceIds.size)
             else -> 1
         }
 
         val warning = "Requested $requestedShards shards, " +
                 "but it cannot be higher than the number of flows (${plan.flowsToRun.size}). " +
                 "Will use $effectiveShards shards instead."
-        if (shardAll == null && requestedShards > plan.flowsToRun.size) PrintUtils.warn(warning)
+        if (shardMode == ShardMode.SPLIT && requestedShards > plan.flowsToRun.size) PrintUtils.warn(warning)
 
-        val chunkPlans = makeChunkPlans(plan, effectiveShards, onlySequenceFlows)
+        val chunkPlans = makeChunkPlans(plan, effectiveShards, onlySequenceFlows, shardMode)
 
         val flowCount = if (onlySequenceFlows) plan.sequence.flows.size else plan.flowsToRun.size
         val message = when {
-            shardAll != null -> "Will run $effectiveShards shards, with all $flowCount flows in each shard"
-            shardSplit != null -> {
+            shardMode == ShardMode.ALL && effectiveShards > 1 -> "Will run $effectiveShards shards, with all $flowCount flows in each shard"
+            shardMode == ShardMode.SPLIT && effectiveShards > 1 -> {
                 val flowsPerShard = (flowCount.toFloat() / effectiveShards).roundToInt()
                 val isApprox = flowCount % effectiveShards != 0
                 val prefix = if (isApprox) "approx. " else ""
@@ -434,6 +439,7 @@ class TestCommand : Callable<Int> {
             async(Dispatchers.IO + CoroutineName("shard-$shardIndex")) {
                 runShardSuite(
                     effectiveShards = effectiveShards,
+                    shardMode = shardMode,
                     deviceIds = deviceIds,
                     shardIndex = shardIndex,
                     chunkPlans = chunkPlans,
@@ -461,6 +467,7 @@ class TestCommand : Callable<Int> {
 
     private fun runShardSuite(
         effectiveShards: Int,
+        shardMode: ShardMode,
         deviceIds: List<String>,
         shardIndex: Int,
         chunkPlans: List<ExecutionPlan>,
@@ -488,7 +495,7 @@ class TestCommand : Callable<Int> {
             val maestro = session.maestro
             val device = session.device
 
-            val isReplicatingSingleFile = shardAll != null && effectiveShards > 1 && flowFiles.isSingleFile
+            val isReplicatingSingleFile = shardMode == ShardMode.ALL && effectiveShards > 1 && flowFiles.isSingleFile
             val isMultipleFiles = flowFiles.isSingleFile.not()
             val isAskingForReport = format != ReportFormat.NOOP
             if (isMultipleFiles || isAskingForReport || isReplicatingSingleFile) {
@@ -647,9 +654,10 @@ class TestCommand : Callable<Int> {
         plan: ExecutionPlan,
         effectiveShards: Int,
         onlySequenceFlows: Boolean,
+        shardMode: ShardMode,
     ) = when {
-        onlySequenceFlows -> listOf(plan) // We only want to run sequential flows in this case.
-        shardAll != null -> (0 until effectiveShards).reversed().map { plan.copy() }
+        onlySequenceFlows && shardMode != ShardMode.ALL -> listOf(plan) // We only want to run sequential flows in this case.
+        shardMode == ShardMode.ALL -> (0 until effectiveShards).reversed().map { plan.copy() }
         else -> plan.flowsToRun
             .withIndex()
             .groupBy { it.index % effectiveShards }
@@ -659,7 +667,7 @@ class TestCommand : Callable<Int> {
             }
     }
 
-    private fun getPassedOptionsDeviceIds(plan: ExecutionPlan): List<String> {
+    internal fun getPassedOptionsDeviceIds(plan: ExecutionPlan): List<String> {
       val arguments = if (allFlowsAreWebFlow(plan)) {
         "chromium"
       } else deviceId ?: parent?.deviceId
@@ -668,7 +676,25 @@ class TestCommand : Callable<Int> {
         .split(",")
         .map { it.trim() }
         .filter { it.isNotBlank() }
+        .distinct()
       return deviceIds
+    }
+
+    internal fun resolveShardMode(explicitDeviceIds: List<String>): ShardMode {
+        return when {
+            shardAll != null -> ShardMode.ALL
+            shardSplit != null -> ShardMode.SPLIT
+            explicitDeviceIds.size > 1 -> ShardMode.ALL
+            else -> ShardMode.SINGLE
+        }
+    }
+
+    internal fun resolveRequestedShards(explicitDeviceIds: List<String>): Int {
+        return when (resolveShardMode(explicitDeviceIds)) {
+            ShardMode.ALL -> shardAll ?: explicitDeviceIds.size.coerceAtLeast(1)
+            ShardMode.SPLIT -> shardSplit ?: 1
+            ShardMode.SINGLE -> 1
+        }
     }
 
     private fun printExitDebugMessage() {

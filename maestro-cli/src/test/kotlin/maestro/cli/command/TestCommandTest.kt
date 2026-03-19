@@ -6,6 +6,7 @@ import maestro.orchestra.WorkspaceConfig
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.BeforeEach
 import java.nio.file.Path
+import picocli.CommandLine
 
 class TestCommandTest {
 
@@ -14,6 +15,54 @@ class TestCommandTest {
     @BeforeEach
     fun setUp() {
         testCommand = TestCommand()
+    }
+
+    @Test
+    fun `multiple explicit devices should default to shard all mode`() {
+        CommandLine(testCommand).parseArgs("--device", "device-1,device-2")
+
+        val executionPlan = WorkspaceExecutionPlanner.ExecutionPlan(
+            flowsToRun = emptyList(),
+            sequence = WorkspaceExecutionPlanner.FlowSequence(emptyList(), true),
+            workspaceConfig = WorkspaceConfig()
+        )
+
+        val deviceIds = testCommand.getPassedOptionsDeviceIds(executionPlan)
+
+        assertThat(deviceIds).containsExactly("device-1", "device-2").inOrder()
+        assertThat(testCommand.resolveShardMode(deviceIds)).isEqualTo(TestCommand.ShardMode.ALL)
+        assertThat(testCommand.resolveRequestedShards(deviceIds)).isEqualTo(2)
+    }
+
+    @Test
+    fun `explicit devices should be deduplicated`() {
+        CommandLine(testCommand).parseArgs("--device", "device-1, device-2,device-1")
+
+        val executionPlan = WorkspaceExecutionPlanner.ExecutionPlan(
+            flowsToRun = emptyList(),
+            sequence = WorkspaceExecutionPlanner.FlowSequence(emptyList(), true),
+            workspaceConfig = WorkspaceConfig()
+        )
+
+        assertThat(testCommand.getPassedOptionsDeviceIds(executionPlan))
+            .containsExactly("device-1", "device-2")
+            .inOrder()
+    }
+
+    @Test
+    fun `shard split should take precedence over automatic all mode`() {
+        CommandLine(testCommand).parseArgs("--device", "device-1,device-2", "--shard-split", "2")
+
+        val executionPlan = WorkspaceExecutionPlanner.ExecutionPlan(
+            flowsToRun = emptyList(),
+            sequence = WorkspaceExecutionPlanner.FlowSequence(emptyList(), true),
+            workspaceConfig = WorkspaceConfig()
+        )
+
+        val deviceIds = testCommand.getPassedOptionsDeviceIds(executionPlan)
+
+        assertThat(testCommand.resolveShardMode(deviceIds)).isEqualTo(TestCommand.ShardMode.SPLIT)
+        assertThat(testCommand.resolveRequestedShards(deviceIds)).isEqualTo(2)
     }
 
     /*****************************************
